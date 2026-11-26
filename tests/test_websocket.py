@@ -5,7 +5,7 @@ from django.contrib.auth.models import User
 from chat.models import Room, Message
 from mini_chat.asgi import application
 from rest_framework_simplejwt.tokens import AccessToken
-
+from channels.db import database_sync_to_async
 
 @pytest.fixture
 def user(db):
@@ -81,6 +81,14 @@ async def test_websocket_send_message(room, user):
     assert response["username"] == "testuser"
 
     # Проверяем, что сообщение сохранилось в базу
-    assert Message.objects.filter(room=room, author=user, text="Hello WebSocket!").exists()
+    # assert Message.objects.filter(room=room, author=user, text="Hello WebSocket!").exists()
+    message_exists = await database_sync_to_async(
+        Message.objects.filter(
+            room=room,
+            author=user,
+            text="Hello WebSocket!"
+        ).exists
+    )()
 
+    assert message_exists
     await communicator.disconnect()
