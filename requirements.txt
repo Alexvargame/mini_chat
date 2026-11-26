@@ -1,0 +1,13 @@
+Django>=5.0
+djangorestframework
+djangorestframework-simplejwt
+drf-spectacular
+django-environ
+psycopg[binary]
+gunicorn
+channels
+channels-redis
+daphne
+pytest
+pytest-django
+pytest-asyncio

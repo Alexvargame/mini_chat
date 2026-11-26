@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Мини-Чат</title>
+    <style>
+        body { font-family: sans-serif; display: flex; height: 100vh; margin: 0; background: #e5e5e5; }
+
+        /* Боковая панель */
+        #sidebar { width: 250px; background: #f0f0f0; border-right: 1px solid #ccc; padding: 10px; display: flex; flex-direction: column; }
+        #rooms-list { flex-grow: 1; overflow-y: auto; list-style: none; padding: 0; margin-top: 10px; }
+        .room-item { padding: 10px; cursor: pointer; border-bottom: 1px solid #ddd; }
+        .room-item:hover { background: #e0e0e0; }
+        .room-item.active { background: #cce5ff; font-weight: bold; }
+        #create-room-btn { padding: 10px; margin-top: 10px; cursor: pointer; background: #007bff; color: white; border: none; border-radius: 5px;}
+
+        /* Чат */
+        #main-chat { flex-grow: 1; display: flex; flex-direction: column; background: #fff; }
+        #chat-header { padding: 10px; background: #f0f0f0; border-bottom: 1px solid #ccc; }
+        #chat-log { flex-grow: 1; overflow-y: scroll; padding: 20px; display: flex; flex-direction: column; }
+
+        /* Пузыри сообщений */
+        .message-wrapper { display: flex; margin-bottom: 15px; flex-direction: column; align-items: flex-start; }
+        .message-wrapper.my-message { align-items: flex-end; }
+
+        .message-bubble {
+            max-width: 70%; padding: 10px 15px; border-radius: 15px;
+            background: #e4e6eb; position: relative; cursor: pointer;
+        }
+        .my-message .message-bubble { background: #007bff; color: white; }
+
+        .message-author { font-size: 0.8em; color: #666; margin-bottom: 3px; }
+        .message-time { font-size: 0.7em; color: #999; margin-top: 5px; text-align: right; }
+
+        /* Кнопка удаления (появляется при клике) */
+        .delete-btn {
+            display: block; font-size: 0.8em; color: red; cursor: pointer; margin-top: 5px;text-align: right;
+        }
+        .my-message .delete-btn { display: block; text-align: right; }
+
+        /* Поле ввода */
+        .input-area { display: flex; padding: 10px; background: #f9f9f9; border-top: 1px solid #ccc; }
+        #message-input { flex-grow: 1; padding: 10px; border: 1px solid #ccc; border-radius: 20px; outline: none; }
+        .input-area button { padding: 10px 20px; margin-left: 10px; background: #007bff; color: white; border: none; border-radius: 20px; cursor: pointer; }
+
+        #typing-indicator { height: 20px; padding: 0 20px; color: #888; font-style: italic; font-size: 0.9em; }
+
+        /* Логин */
+        #login-form { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 30px; border: 1px solid #ccc; box-shadow: 0 0 10px rgba(0,0,0,0.1); border-radius: 10px;}
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="login-form">
+        <h2>Вход в чат</h2>
+        <input type="text" id="username" placeholder="Логин"><br><br>
+        <input type="password" id="password" placeholder="Пароль"><br><br>
+        <button onclick="login()" style="padding:10px 20px; cursor:pointer;">Войти</button>
+    </div>
+
+    <div id="sidebar" class="hidden">
+        <h3>Комнаты</h3>
+        <ul id="rooms-list"></ul>
+        <button id="create-room-btn" onclick="createRoom()">+ Создать комнату</button>
+    </div>
+
+    <div id="main-chat" class="hidden">
+        <div id="chat-header">
+            <h2 style="margin:0;">Комната: <span id="current-room-name">...</span></h2>
+            <div id="online-users" style="font-size: 0.85em; color: #555; margin-top: 5px;"></div>
+        </div>
+
+        <div id="chat-log"></div>
+        <div id="typing-indicator"></div>
+
+        <div class="input-area">
+            <input type="text" id="message-input" placeholder="Ваше сообщение..." oninput="sendTypingStatus()" onkeypress="if(event.key === 'Enter') sendMessage()">
+            <button onclick="sendMessage()">Отправить</button>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let token = localStorage.getItem('chat_token');
+        let currentRoomId = null;
+        let currentUsername = null; // Запоминаем имя, чтобы понимать, где "мои" сообщения
+
+        if (token) {
+            showChatUI();
+        }
+
+        function showChatUI() {
+            document.getElementById('login-form').classList.add('hidden');
+            document.getElementById('sidebar').classList.remove('hidden');
+            document.getElementById('main-chat').classList.remove('hidden');
+            loadRooms();
+        }
+
+        function logout() {
+            localStorage.removeItem('chat_token');
+            window.location.reload();
+        }
+
+        async function login() {
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+
+            const response = await fetch('/api/token/', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({username, password})
+            });
+
+            if (response.ok) {
+                const data = await response.json();
+                token = data.access;
+                localStorage.setItem('chat_token', token);
+                showChatUI();
+            } else {
+                alert("Неверный логин или пароль");
+            }
+        }
+
+        async function apiFetch(url, options = {}) {
+            if (!options.headers) options.headers = {};
+            options.headers['Authorization'] = `Bearer ${token}`;
+            const response = await fetch(url, options);
+            if (response.status === 401) { logout(); throw new Error("Unauthorized"); }
+            return response;
+        }
+
+        async function loadRooms() {
+            try {
+                const response = await apiFetch('/api/chat/rooms/');
+                if (response.ok) {
+                    const result = await response.json();
+                    const list = document.getElementById('rooms-list');
+                    list.innerHTML = '';
+                    const rooms = Array.isArray(result) ? result : result.data;
+
+                    if (!rooms || rooms.length === 0) {
+                        list.innerHTML = '<li style="padding:10px; color:gray;">Нет комнат. Создайте новую.</li>';
+                        return;
+                    }
+                    rooms.forEach(room => {
+                        const li = document.createElement('li');
+                        li.className = 'room-item';
+                        li.innerText = room.name;
+                        li.onclick = () => joinRoom(room.id, room.name, li);
+                        list.appendChild(li);
+                    });
+                    if (rooms.length > 0) { joinRoom(rooms[0].id, rooms[0].name, list.firstChild); }
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        function joinRoom(id, name, element) {
+            currentRoomId = id;
+            document.getElementById('current-room-name').innerText = name;
+            document.getElementById('chat-log').innerHTML = '';
+            document.getElementById('online-users').innerHTML = '';
+
+            document.querySelectorAll('.room-item').forEach(el => el.classList.remove('active'));
+            if (element) element.classList.add('active');
+
+            if (ws) { ws.onmessage = null; ws.close(); }
+            connectWebSocket();
+        }
+
+        function connectWebSocket() {
+            if (!currentRoomId) return;
+
+            // Достаем имя текущего юзера из токена (для стилизации "моих" сообщений)
+            // Запрашиваем имя у сервера (асинхронно)
+            fetch('/api/chat/users/me/', {
+                headers: {'Authorization': `Bearer ${token}`}
+            })
+            .then(res => res.json())
+            .then(data => {
+                currentUsername = data.username; // Теперь тут "alex", а не undefined
+                loadHistory(); // Загружаем историю уже с именем
+            });
+            ws = new WebSocket(`ws://127.0.0.1:8000/ws/chat/${currentRoomId}/?token=${token}`);
+
+            ws.onopen = function() {  };
+
+            ws.onmessage = function(e) {
+
+                const data = JSON.parse(e.data);
+                console.log("Данные сообщения от сервера:", data);
+                if (data.type === 'chat' || data.message) {
+                    appendMessage(data.username, data.message, data.time, data.message_id);
+                }
+                if (data.type === 'status') { showStatus(data.username, data.action); }
+                if (data.type === 'typing') { showTyping(data.username, data.is_typing); }
+                if (data.type === 'message_deleted') {
+                    const el = document.getElementById(`msg-${data.message_id}`);
+                    if (el) el.remove();
+                }
+            };
+        }
+
+        async function loadHistory() {
+            try {
+                const response = await apiFetch(`/api/chat/rooms/messages/?room=${currentRoomId}`);
+                if (response.ok) {
+                    const result = await response.json();
+                    document.getElementById('chat-log').innerHTML = '';
+                    const messages = Array.isArray(result) ? result : result.data;
+                    messages.forEach(msg => {
+                        appendMessage(msg.author_username, msg.text, msg.created_at, msg.id);
+                    });
+                }
+            } catch(e) {}
+        }
+
+        // ОБНОВЛЕННАЯ ФУНКЦИЯ ДОБАВЛЕНИЯ СООБЩЕНИЯ
+        function appendMessage(username, text, timeStr, msgId) {
+            const log = document.getElementById('chat-log');
+            const isMine = (username === currentUsername);
+
+            console.log("Сообщение:", username);
+            console.log("Текущий пользователь:", currentUsername);
+            console.log("Совпадение:", isMine);
+
+            // Форматируем время
+            let time = "";
+            if (timeStr) {
+                const date = new Date(timeStr);
+                time = date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            }
+
+            const div = document.createElement('div');
+            div.className = `message-wrapper ${isMine ? 'my-message' : ''}`;
+            div.id = `msg-${msgId}`;
+
+            div.innerHTML = `
+                ${!isMine ? `<div class="message-author">${username}</div>` : ''}
+                <div class="message-bubble" onclick="toggleDelete(${msgId})">
+                    ${text}
+                    <div class="message-time">${time}</div>
+                </div>
+                  ${isMine ? `<button onclick="deleteMessage(${msgId})" style="background:red; color:white; border:none;
+                  padding:2px 5px; border-radius:3px; cursor:pointer; margin-top:5px;">Удалить</button>` : ''}
+            `;
+            log.appendChild(div);
+            log.scrollTop = log.scrollHeight;
+        }
+
+        function toggleDelete(msgId) {
+            const btn = document.getElementById(`del-${msgId}`);
+            if (btn) {
+                btn.style.display = btn.style.display === 'block' ? 'none' : 'block';
+            }
+        }
+
+
+        function showStatus(username, action) {
+            const box = document.getElementById('online-users');
+            if (action === 'join') { box.innerHTML += `<div style="color: green;">🟢 ${username} зашел</div>`; }
+            else { box.innerHTML += `<div style="color: red;">🔴 ${username} вышел</div>`; }
+        }
+
+        let typingTimer;
+        function sendTypingStatus() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            ws.send(JSON.stringify({"type": "typing", "is_typing": true}));
+            clearTimeout(typingTimer);
+            typingTimer = setTimeout(() => { ws.send(JSON.stringify({"type": "typing", "is_typing": false})); }, 1500);
+        }
+
+        function showTyping(username, isTyping) {
+            const el = document.getElementById('typing-indicator');
+            el.innerText = isTyping ? `${username} печатает...` : '';
+        }
+
+        async function createRoom() {
+            const name = prompt("Введите название новой комнаты:");
+            if (!name) return;
+            try {
+                const response = await apiFetch('/api/chat/rooms/', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({name: name})
+                });
+                if (response.ok) { loadRooms(); } else { alert("Ошибка"); }
+            } catch(e) {}
+        }
+
+        function sendMessage() {
+            const input = document.getElementById('message-input');
+            const message = input.value;
+            if (message && ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({"message": message}));
+                input.value = '';
+                ws.send(JSON.stringify({"type": "typing", "is_typing": false}));
+            }
+        }
+
+        async function deleteMessage(msgId) {
+            if (!confirm("Удалить сообщение?")) return;
+
+            try {
+                const response = await apiFetch(`/api/chat/messages/${msgId}/delete/`, {
+                    method: 'DELETE'
+                });
+
+                if (response.ok) {
+                    // Удаляем из чата сразу
+                    const el = document.getElementById(`msg-${msgId}`);
+                    if (el) el.remove();
+
+                    // Отправляем сигнал другим участникам
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({"type": "delete_message", "message_id": msgId}));
+                    }
+                } else {
+                    alert("Ошибка при удалении на сервере");
+                }
+            } catch (e) {
+                console.error("Ошибка:", e);
+                alert("Не удалось связаться с сервером");
+            }
+        }
+    </script>
+</body>
+</html>
