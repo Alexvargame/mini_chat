@@ -156,7 +156,8 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [{"address": "redis://redis:6379", "socket_timeout": 20}],
+            "hosts": [REDIS_URL],
+            # "hosts": [{"address": "redis://redis:6379", "socket_timeout": 20}],
             # "hosts": [("redis", 6379)],  # ← имя контейнера "redis" из docker-compose
         },
     },
